@@ -1,0 +1,23 @@
+# Secrets / credentials
+.env
+*.env
+*.key
+*.pem
+*.p12
+*.pfx
+*private*
+*secret*
+*token*
+*password*
+
+# Coolify/service data
+/data/
+
+# Local backups
+*.backup.*
+
+# Temporary/editor files
+*.tmp
+*.swp
+
+/inventory/current-server.txt
