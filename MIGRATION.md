@@ -1,310 +1,153 @@
-# Server Migration Runbook
+# Server Rebuild & Migration Runbook
 
-Tài liệu này dùng để dựng lại server mới có cấu hình tương tự server hiện tại.
+This runbook defines the end-to-end procedure for provisioning a replacement **Debian 13 (Trixie)** host and migrating workloads with minimal downtime and zero secrets stored in Git.
 
-Mục tiêu:
-
-* Không phải nhớ lại các lệnh đã chạy trên server cũ.
-* Có thể dựng lại nhanh trên Debian 13.
-* Không cần khôi phục toàn bộ dữ liệu server cũ.
-* Không lưu secret trong repository này.
-
----
-
-## 1. Những gì repository này chứa
-
-Repository `server-infrastructure` chứa các cấu hình và script cần thiết để dựng lại phần infrastructure:
-
-* Docker
-* SSH hardening
-* Kernel hardening
-* Firewall
-* Tailscale package
-* Cloudflare Tunnel package
-* unattended security updates
-* các script kiểm tra hệ thống
-
-Repository **không chứa secret**.
+## Objectives
+- **Reproducibility:** Rebuild the full host baseline without relying on ad-hoc shell history from the previous server.
+- **Speed:** Provision a hardened Docker + Coolify-ready host in minutes.
+- **Decoupled State:** Separate infrastructure provisioning from application data and secrets.
+- **Zero-Trust Posture:** Never commit credentials, keys, or runtime dumps to version control.
 
 ---
 
-## 2. Không lưu vào Git
+## 1. Scope & Secret Boundary
 
-Tuyệt đối không commit:
+This repository manages **host-level infrastructure configuration only**:
+- Docker Engine & Compose plugin
+- SSH daemon hardening
+- Kernel hardening (`sysctl`)
+- Portable IPv4/IPv6 firewall policy
+- Tailscale & `cloudflared` packages
+- Unattended security updates
+- Automated host verification (`verify.sh`)
 
-* Coolify `APP_KEY`
-* SSH private keys
-* Cloudflare Tunnel token/credentials
-* Tailscale auth key
-* Database passwords
-* Application `.env`
-* API keys
-* Docker secrets
-
-Các secret chỉ cần lưu riêng nếu thực sự cần dùng lại.
+### Never Commit to Git
+Store and transfer the following artifacts **out-of-band** (e.g., encrypted secret manager or secure transfer):
+- Coolify `APP_KEY` and instance backups
+- SSH private keys
+- Cloudflare Tunnel tokens / credentials JSON
+- Tailscale auth keys or node identity state
+- Database passwords, API keys, Docker secrets, and `.env` files
 
 ---
 
-# 3. Khi có SERVER MỚI
+## 2. Host Provisioning (New Server)
 
-## Bước 1 — Cài Debian
-
-Cài mới:
-
+### Step 1 — Install Base OS
+Provision a clean installation of:
 ```text
 Debian 13 (Trixie)
 ```
+Do **not** clone raw disk images, `/etc/ssh/sshd_config`, or `iptables` dumps from the legacy host.
 
-Không cần clone nguyên ổ đĩa của server cũ.
-
----
-
-## Bước 2 — Clone repository
-
-Trên server mới:
-
+### Step 2 — Clone Repository
+On the new host:
 ```bash
-git clone git@github.com:iloveflo/server-infrastructure.git
+git clone https://github.com/iloveflo/server-infrastructure.git
 cd server-infrastructure
 ```
 
----
-
-## Bước 3 — Dựng infrastructure
-
-Chạy:
-
+### Step 3 — Bootstrap Infrastructure
+Run the automated provisioning script:
 ```bash
 sudo ./bootstrap.sh
 ```
+This installs and configures:
+- Base system packages & `unattended-upgrades`
+- Docker Engine & Docker Compose plugin
+- Tailscale & `cloudflared` packages
+- Key-only SSH policy (`ssh/policy.conf`)
+- Kernel hardening (`sysctl/99-security-hardening.conf`)
+- Avahi disabled (`UDP/5353` closed)
+- Portable WAN firewall rules (`firewall/policy.sh`) persisted via `netfilter-persistent`
 
-Script sẽ thiết lập:
-
-* Docker
-* SSH
-* Kernel hardening
-* Firewall
-* Tailscale package
-* cloudflared package
-* unattended security updates
-* Avahi disabled
-
-Firewall sẽ tự phát hiện interface mạng mặc định.
-
----
-
-## Bước 4 — Thiết lập Tailscale
-
-Server mới phải được đăng ký như một node mới.
-
-Chạy xác thực Tailscale thủ công:
-
+### Step 4 — Authenticate Tailscale
+Register the new host as a **fresh Tailscale node** (do not copy machine identity files from the old server):
 ```bash
 sudo tailscale up
 ```
 
-Không copy machine identity của server cũ sang server mới.
+### Step 5 — Configure Cloudflare Tunnel
+`cloudflared` is installed by `bootstrap.sh`, while tunnel credentials are provisioned separately. Configure and start the tunnel service using your out-of-band tunnel token or credentials file.
 
 ---
 
-## Bước 5 — Thiết lập Cloudflare Tunnel
+## 3. Coolify Deployment Strategy
 
-Cài đặt `cloudflared` đã được thực hiện bởi `bootstrap.sh`.
+Choose the strategy that matches your recovery requirements:
 
-Tunnel/credential được cấu hình riêng.
-
-Không lưu token hoặc credential vào Git repository.
-
----
-
-# 4. Cài Coolify
-
-Cài **fresh Coolify** trên server mới.
-
-Với nhu cầu học tập/demo, không nhất thiết phải restore Coolify instance cũ.
-
-Có thể:
-
+### Option A — Clean Rebuild (Stateless / Git-Driven)
+Recommended when workloads are stateless or backed by external/re-seedable storage:
 ```text
-Server mới
-   ↓
-Fresh Coolify
-   ↓
-Deploy lại application
+New Debian 13 Host ─▶ bootstrap.sh ─▶ Fresh Coolify ─▶ Redeploy Apps from Git
 ```
+- Skip Coolify instance restore and legacy deployment history.
+- Install a fresh Coolify instance, reconnect Git repositories, and configure environment variables directly.
+
+### Option B — Stateful Migration (Full Coolify Restore)
+Recommended when preserving existing Coolify projects, services, deployment history, and internal configuration:
+1. Install the **exact same Coolify version** as the source host.
+2. Restore the Coolify instance backup / transfer bundle.
+3. Restore Coolify `APP_KEY` and Coolify SSH private keys securely out-of-band.
 
 ---
 
-# 5. Khi KHÔNG cần giữ Coolify cũ
+## 4. Database & Persistent Data Migration
 
-Nếu server chỉ chạy:
-
-* app demo
-* project học tập
-* website thử nghiệm
-* database tạm thời
-
-thì có thể bỏ qua:
-
-* Coolify instance restore
-* Coolify project migration
-* Coolify deployment history
-* Coolify credentials cũ
-
-Chỉ cần cài Coolify mới rồi deploy application từ Git.
-
-Đây là phương án đơn giản nhất.
-
----
-
-# 6. Khi CẦN giữ nguyên Coolify
-
-Chỉ cần thực hiện backup/restore Coolify khi muốn giữ:
-
-* Projects
-* Applications
-* Services
-* Settings
-* Credentials
-* Deployment history
-
-Khi đó cần chuẩn bị riêng:
-
-* Coolify instance backup
-* Coolify `APP_KEY`
-* Coolify SSH keys
-
-Các secret này không nằm trong repository.
-
----
-
-# 7. Database và application data
-
-Database và persistent data có thể migrate riêng, không cần thực hiện cùng lúc với infrastructure.
-
-Ví dụ:
+Keep data migration decoupled from infrastructure setup so each service can be validated independently:
 
 ```text
-Server mới
-├── Debian
-├── Docker
-├── Tailscale
-├── Cloudflare
+New Host Baseline
+├── Debian 13 (Trixie)
+├── Docker + Hardening + Firewall
+├── Tailscale + Cloudflare Tunnel
 ├── Coolify
-└── Application
+└── Applications
+      └── Migrate Databases / Volumes / Uploads (per service)
 ```
 
-Sau đó mới chuyển:
-
-```text
-Database
-Volume
-Uploads
-Persistent files
-```
-
-từng app một.
-
-Với app demo, có thể đơn giản tạo database mới và seed lại dữ liệu nếu dữ liệu cũ không quan trọng.
+For each stateful service:
+1. Provision or restore the target database/volume.
+2. Verify application connectivity and data integrity before cutover.
 
 ---
 
-# 8. Kiểm tra sau khi dựng server
+## 5. Verification & Security Audit
 
-Chạy:
-
+### Internal Host Audit
+Run the verification script on the new host:
 ```bash
 sudo ./verify.sh
 ```
+Confirm all checks pass for OS, SSH, Kernel (`ASLR`, `kptr_restrict`, `ptrace_scope`), Avahi, IPv4/IPv6 firewall rules, Docker, Tailscale, `cloudflared`, and `unattended-upgrades`.
 
-Kiểm tra:
-
-* SSH
-* Kernel hardening
-* Firewall
-* Docker
-* Tailscale
-* cloudflared
-* unattended-upgrades
-
-Sau đó kiểm tra external exposure bằng `nmap` từ một mạng bên ngoài.
-
----
-
-# 9. Chuyển traffic sang server mới
-
-Chỉ chuyển DNS/Cloudflare traffic sau khi:
-
-```text
-✅ Server mới hoạt động
-✅ Coolify hoạt động
-✅ Application hoạt động
-✅ Database hoạt động nếu cần
-✅ Tailscale hoạt động
-✅ Cloudflare Tunnel hoạt động
-✅ External scan đạt yêu cầu
+### External Exposure Scan
+From an external machine (outside the server's Tailscale/LAN), verify that Coolify management ports are unreachable on the WAN IP:
+```bash
+nmap -Pn -p 22,80,443,8000,8080,6001,6002 <SERVER_PUBLIC_IP>
 ```
-
-Giữ server cũ một thời gian ngắn cho tới khi xác nhận server mới hoạt động ổn định.
-
----
-
-# 10. Sau khi migration hoàn tất
-
-Khi chắc chắn server mới hoạt động:
-
-* Xóa node Tailscale cũ nếu không còn sử dụng.
-* Tắt server cũ.
-* Giữ backup cần thiết.
-* Không xóa repository infrastructure.
+Ports `8000`, `8080`, `6001`, and `6002` should report as `filtered` (dropped by `raw PREROUTING`).
 
 ---
 
-# Tóm tắt
+## 6. Traffic Cutover & Decommissioning
 
-Với server học tập/demo:
+Switch DNS / Cloudflare Tunnel routing to the new host **only after** confirming:
+- [ ] `verify.sh` passes with no unexpected warnings
+- [ ] Coolify dashboard is accessible via Tailscale
+- [ ] Applications and databases are healthy
+- [ ] Cloudflare Tunnel is active and serving traffic
+- [ ] External `nmap` scan confirms WAN exposure is locked down
 
-```text
-SERVER CŨ
-    │
-    ├── Git source code
-    └── server-infrastructure
-             │
-             ▼
-        SERVER MỚI
-             │
-             ▼
-      Debian 13
-             │
-             ▼
-     git clone repository
-             │
-             ▼
-      sudo ./bootstrap.sh
-             │
-       ┌─────┼─────┐
-       ▼     ▼     ▼
-    Docker Tailscale Cloudflare
-             │
-             ▼
-       Fresh Coolify
-             │
-             ▼
-       Deploy app từ Git
-             │
-             ▼
-       Migrate DB/data
-       nếu thực sự cần
-```
+### Post-Cutover Cleanup
+1. Keep the legacy server running briefly as a rollback safety net until stability is confirmed.
+2. Remove the decommissioned node from the Tailscale admin console.
+3. Power down / decommission the legacy server and retain any required archival backups.
 
-## Nguyên tắc
+---
 
-**Infrastructure có thể dựng lại từ Git.**
-
-**Application có thể deploy lại từ Git.**
-
-**Data chỉ backup/migrate khi cần.**
-
-**Secret không nằm trong Git.**
-
-Đối với server học tập/demo, không cần xây một hệ thống disaster recovery phức tạp nếu dữ liệu không quan trọng.
+## Core Principles
+1. **Infrastructure is reproducible from Git.**
+2. **Applications are redeployable from Git.**
+3. **State and data are migrated selectively and deliberately.**
+4. **Secrets never enter version control.**
